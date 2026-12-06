@@ -20,7 +20,7 @@ The Lambda verifies a signature on every request — provider paths (e.g. `/gith
 
 - **AWS account** with credentials configured locally (`aws sso login` or `~/.aws/credentials`). The Lambda needs an IAM role (Terraform creates it) but you need creds to run `tofu apply`.
 - **OpenTofu** ≥ 1.6 ([install](https://opentofu.org/docs/intro/install/)) — `brew install opentofu` on macOS.
-- **Go** ≥ 1.27.3 — for building the Lambda binary. The floor is a security requirement: Go 1.27.3 / 1.26.10 added the `crypto/x509` denylist for the compromised eMudhra intermediate CAs (CVE-2026-111943). Go does no CRL/OCSP revocation, so a binary built with an older toolchain still trusts them. `lambda/go.mod` requires ≥ 1.27.3, so an older local Go auto-downloads the pinned toolchain (or fails under `GOTOOLCHAIN=local`).
+- **Go** ≥ 1.27.4 — for building the Lambda binary. Two floors apply: Go 1.27.3 / 1.26.10 added the `crypto/x509` denylist for the compromised eMudhra intermediate CAs (CVE-2026-111943) — Go does no CRL/OCSP revocation, so a binary built with an older toolchain still trusts them — and `tailscale.com` ≥ v1.106 (which enables post-quantum WireGuard handshakes) requires Go 1.27.4. `lambda/go.mod` pins the higher floor, so an older local Go auto-downloads the pinned toolchain (or fails under `GOTOOLCHAIN=local`).
 - **Tailscale admin access** — to generate an auth key for the Lambda.
 
 ## Tailscale setup (one-time)
@@ -164,6 +164,20 @@ Path matching is case-sensitive, but repeated and trailing slashes are normalize
 lm-proxy sends `X-Webhook-Timestamp: <unix>` and `X-Webhook-Signature: sha256=<hex HMAC-SHA256 over "<unix>.<raw body>">`. The Lambda rejects timestamps more than ±5 minutes from now, so the sender's clock must be NTP-synced.
 
 The default secret and each **enabled** provider's secret are required at cold start — if a required one is missing, the Lambda won't start. A provider whose upstream URL isn't set is disabled: its secret isn't required, and its path returns `404`.
+
+## Post-quantum cryptography
+
+CISA/NSA/ONCD's December 2026 joint statement and Executive Order 14412 call for accelerated post-quantum readiness. This project's cryptographic surface is:
+
+| Hop | Algorithm | Quantum posture |
+|-----|-----------|-----------------|
+| Webhook signatures (default + all providers) | HMAC-SHA256 | **Safe.** Symmetric: Grover's algorithm only halves the margin (a 256-bit key keeps ~128-bit security). The schemes are dictated by each sender, so they can't be swapped for PQ signatures. |
+| Lambda → SSM (cold start) | TLS via Go `crypto/tls` | **Hybrid PQ by default.** Go ≥ 1.24 offers `X25519MLKEM768` first and falls back to classical groups if an endpoint doesn't support it. No code change needed. |
+| Lambda → upstream | WireGuard via Tailscale/tsnet | **Hybrid PQ as of `tailscale.com` v1.106.** Handshakes add ML-KEM-768 (`Noise_IKhfs+psk2_25519+MLKEM768`). Both ends must run Tailscale ≥ 1.106; an older peer falls back to classical WireGuard. This module pins ≥ v1.106.4 — keep it there, and upgrade the upstream server's Tailscale client too. |
+| Sender → Lambda Function URL | TLS (AWS-managed) | Not configurable here; depends on AWS and the sender's TLS stack. HMAC still protects integrity, but payload confidentiality has the residual "harvest now, decrypt later" exposure. |
+| Tailscale node identity | Ed25519 | Signature scheme remains classical; managed by the Tailscale control plane, not this repo. |
+
+No asymmetric keys or certificates live in this repository. The actionable PQC work is the Tailscale dependency floor above (and upgrading the upstream's Tailscale client to match).
 
 ## Verification
 
