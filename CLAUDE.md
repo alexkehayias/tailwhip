@@ -147,13 +147,15 @@ tofu apply \
   -var stripe_upstream_url="http://<tailscale-ip>:1234/stripe-webhook"
 ```
 
-The build requires **Go ≥ 1.27.3**, enforced by the `go` directive in
-`lambda/go.mod`. This floor is a security requirement, not just a dependency
-one: Go 1.27.3 / 1.26.10 added the `crypto/x509` denylist for the compromised
-eMudhra intermediate CAs (CVE-2026-111943). Go does no CRL/OCSP revocation, so
-only a toolchain at or above that version rejects those certificates — don't
-lower the directive. `build.sh` uses whatever `go` is on `PATH`; with the
-default `GOTOOLCHAIN=auto` an older local Go auto-downloads 1.27.3, and under
+The build requires **Go ≥ 1.27.4**, enforced by the `go` directive in
+`lambda/go.mod`. Two floors apply, both security requirements, not just
+dependency ones: Go 1.27.3 / 1.26.10 added the `crypto/x509` denylist for the
+compromised eMudhra intermediate CAs (CVE-2026-111943) — Go does no CRL/OCSP
+revocation, so only a toolchain at or above that version rejects those
+certificates — and `tailscale.com` ≥ v1.106 (which adds post-quantum key
+exchange to WireGuard) requires Go 1.27.4. Don't lower the directive.
+`build.sh` uses whatever `go` is on `PATH`; with the default
+`GOTOOLCHAIN=auto` an older local Go auto-downloads 1.27.4, and under
 `GOTOOLCHAIN=local` the build fails.
 
 Before `tofu apply` with the provider enabled, create its SSM parameter or the
@@ -184,3 +186,12 @@ aws ssm put-parameter \
   back to `TARGET_URL`, which would silently misroute a provider's webhooks.
 - **`lambda/` is a separate Go module** — run tests/build from inside it, not
   from the repo root.
+- **Keep `tailscale.com` ≥ v1.106.4.** v1.106 adds an ephemeral ML-KEM-768
+  hybrid key exchange to the WireGuard handshake (`Noise_IKhfs+psk2_25519+
+  MLKEM768`), protecting against "harvest now, decrypt later." Older versions
+  fall back to classical WireGuard, and the upstream server must also run
+  Tailscale ≥ 1.106 for the hybrid handshake to be used.
+- **Don't add PQ crypto to the webhook signature layer.** All verifiers use
+  HMAC-SHA256, which is already quantum-resistant (symmetric; Grover only
+  halves the margin). The signature formats are dictated by each sender —
+  swapping them for ML-DSA would break verification and is not warranted.
