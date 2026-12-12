@@ -70,6 +70,26 @@ The Lambda joins your tailnet as an ephemeral node so it auto-cleans when the ex
    ```
 4. **Tailscale ACLs**: for a personal tailnet with default `* -> *` ACLs, no changes. If your tailnet has restrictive ACLs, allow the Lambda's node (or a `tag:lambda` if you tag it) to reach the upstream server's Tailscale IP address.
 
+## Rotating the auth key
+
+Tailscale auth keys expire after at most 90 days. `bin/roll-tailscale-key.sh`
+mints a new 90-day, reusable, ephemeral key with the Tailscale API and
+overwrites the `/tailwhip/ts_authkey` SSM parameter that the Lambda reads at
+cold start:
+
+```bash
+export TAILSCALE_API_KEY="tskey-api-..."   # admin console → Settings → Keys
+./bin/roll-tailscale-key.sh                # add --revoke-old to retire prior keys
+```
+
+The script needs `curl`, `jq`, and AWS credentials allowed to call
+`ssm:PutParameter` on the parameter. It never prints the key — only its ID and
+expiry. Warm Lambda environments keep working; only new cold starts read the
+new key. Set `TAILSCALE_TAGS=tag:lambda` to tag devices the key enrolls, and
+run the script from a scheduled job (cron/EventBridge) before the 90-day expiry.
+`--revoke-old` revokes older keys whose description starts with
+`tailwhip-lambda` (the keys this script creates) after the new key is stored.
+
 ## Deploy
 
 ```bash
